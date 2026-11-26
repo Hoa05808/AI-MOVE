@@ -1,0 +1,3 @@
+This project source code is provided to the recipient for evaluation and internal use.
+Third-party packages and AI models retain their own licenses and terms.
+No rights to any third-party film, video, music, image, voice, script, or other content are granted by this software.
