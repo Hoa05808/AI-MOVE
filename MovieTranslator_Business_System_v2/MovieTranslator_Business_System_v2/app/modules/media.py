@@ -29,14 +29,21 @@ def burn_subtitles(video_path: Path, srt_path: Path, output_path: Path):
     if p.returncode != 0:
         raise RuntimeError("Không render được video: " + p.stderr[-1500:])
 
-def make_slideshow(image_paths: list[Path], audio_path: Path | None, output_path: Path, seconds_per_image: int = 5):
+def make_slideshow(image_paths: list[Path], audio_path: Path | None, output_path: Path, seconds_per_image: float | None = None):
     if not image_paths:
         raise ValueError("Cần ít nhất một ảnh do bạn sở hữu hoặc được cấp quyền.")
     # Build concat manifest; image assets are user's own/cleared materials.
     manifest = output_path.parent / "slideshow.txt"
+    if audio_path and audio_path.exists() and seconds_per_image is None:
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(audio_path)], capture_output=True, text=True)
+        if probe.returncode != 0:
+            raise RuntimeError("Không đọc được thời lượng audio để căn video.")
+        seconds_per_image = max(1.0, float(probe.stdout.strip()) / len(image_paths))
+    if seconds_per_image is None:
+        seconds_per_image = 5
     lines = []
     for img in image_paths:
-        lines += [f"file '{img.resolve().as_posix()}'", f"duration {seconds_per_image}"]
+        lines += [f"file '{img.resolve().as_posix()}'", f"duration {seconds_per_image:.3f}"]
     lines += [f"file '{image_paths[-1].resolve().as_posix()}'"]
     manifest.write_text("\n".join(lines), encoding="utf-8")
     cmd = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(manifest)]

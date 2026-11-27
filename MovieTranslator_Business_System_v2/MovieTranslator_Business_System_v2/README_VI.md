@@ -6,6 +6,14 @@
 - **Pipeline B – Original Creation:** lưu ý tưởng nghiên cứu, dùng Ollama tạo kịch bản mới, tải ảnh/âm thanh do người dùng sở hữu hoặc có quyền sử dụng, tạo giọng đọc Piper và dựng slideshow bằng FFmpeg.
 - **Business:** dự án, quyền sử dụng, kiểm duyệt, duyệt cuối, kênh, lịch xuất bản thủ công và nhập số liệu analytics.
 
+### Studio series lấy cảm hứng ở mức khái quát
+
+Trong dự án `original_creation`, mục **Dự án** có thể nhận tối đa 20 tập phim tham khảo, trích xuất tiếng bằng FFmpeg/Whisper, phân tích nhịp kể và mô-típ bằng Ollama, rồi tạo hồ sơ series mới và kịch bản từng tập. Video tham khảo chỉ dùng ở bước phân tích; việc dựng bản mới dùng riêng ảnh/âm thanh bạn tải lên ở Pipeline B. Nên đọc và biên tập hồ sơ/kịch bản trước khi tạo bản dựng.
+
+Nút **Chạy 5 agent lần lượt** tự điều phối phân tích → sáng tác kịch bản mới → chia cảnh → Piper lồng tiếng và FFmpeg dựng bản nháp có phụ đề → kiểm duyệt. Khi xong, xem video ngay trong giao diện hoặc tải bản nháp xuống; báo cáo và các nút duyệt cuối vẫn nằm ở chi tiết dự án. Trước khi chạy cần tải ảnh bối cảnh bạn có quyền sử dụng vào tài sản dự án và cấu hình Piper.
+
+Đây là dây chuyền hỗ trợ sáng tác và tạo kịch bản. Bản hiện tại chưa tự sinh footage video AI, chưa có giọng riêng cho từng nhân vật và bản dựng Pipeline B vẫn là slideshow từ ảnh/âm thanh đã tải lên. Phân tích nhiều tập có thể mất nhiều thời gian, nhất là khi Whisper chạy trên CPU.
+
 ## Cài nhanh
 
 1. Windows 11 64-bit, Python 3.11 x64.

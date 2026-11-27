@@ -57,4 +57,4 @@ async function createPublication(){try{let d=await api('/api/publications',{meth
 async function loadAnalytics(){let d=await api('/api/analytics/summary');$('aViews').textContent=d.views.toLocaleString('vi-VN');$('aWatch').textContent=(d.watch_seconds/3600).toFixed(1);$('aFollowers').textContent=d.followers_gained.toLocaleString('vi-VN');$('aRevenue').textContent=d.revenue_vnd.toLocaleString('vi-VN')}
 async function saveAnalytics(){try{await api('/api/analytics',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({publication_id:$('analyticPub').value,metric_date:$('analyticDate').value,views:$('analyticViews').value,watch_seconds:$('analyticWatch').value,likes:$('analyticLikes').value,comments:$('analyticComments').value,shares:$('analyticShares').value,followers_gained:$('analyticFollowers').value,revenue_vnd:$('analyticRevenue').value})});$('analyticMsg').textContent='Đã lưu số liệu.';loadAnalytics()}catch(e){$('analyticMsg').textContent=e.message}}
 loadDashboard();loadHealth();setInterval(()=>{loadDashboard().catch(()=>{})},10000);
-</script></body></html>
+</script><script src="/static/story_studio.js"></script></body></html>

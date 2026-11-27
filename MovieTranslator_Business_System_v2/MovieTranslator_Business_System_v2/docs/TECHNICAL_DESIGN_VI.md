@@ -27,6 +27,12 @@ Rights Gate kiểm tra giấy phép ở trạng thái approved, quyền thương
 
 Nguồn tham khảo chỉ được dùng để nghiên cứu chủ đề/xu hướng. Không tái sử dụng footage, dialogue, soundtrack, subtitle hoặc hình ảnh không có quyền.
 
+#### Dây chuyền sản xuất tuần tự
+
+`Video tham khảo → Agent 1 (Whisper và rút mô-típ) → Agent 2 (series bible/kịch bản mới) → Agent 3 (storyboard/lời dẫn) → Agent 4 (Piper, SRT, slideshow từ ảnh người dùng) → Agent 5 (moderation) → người dùng xem/tải bản nháp và duyệt cuối`.
+
+Các agent chạy tuần tự trong worker đơn, trạng thái từng bước được lưu trong `data/projects/<code>/production/pipeline_status.json`. Video nguồn chỉ dùng cho phân tích âm thanh, không được đưa vào renderer Pipeline B. Renderer hiện là slideshow ảnh và một giọng Piper đã cấu hình; chưa tích hợp sinh ảnh/video AI hoặc nhiều giọng nhân vật.
+
 ## 4. Job processing
 
 Các tác vụ dài dùng `ThreadPoolExecutor(max_workers=1)`. Job được lưu trong database với status `queued/running/completed/failed`. Khi app khởi động, job còn queued/running được đánh dấu failed để người dùng chạy lại. Bản hiện tại không có retry tự động và không đảm bảo resume từ checkpoint.

@@ -14,6 +14,8 @@ from app.core.security import rights_check
 from app.modules.media import ffmpeg_available, extract_audio, burn_subtitles, make_slideshow, VIDEO_EXTS
 from app.modules.ai_media import transcribe_chinese, translate_segments, write_srt, generate_original_script
 from app.modules.moderation import moderate_project
+from app.modules.story_studio import analyze_episode, create_original_series_brief, write_original_episode
+from app.modules.production_pipeline import run_production_pipeline
 
 app = FastAPI(title=APP_NAME, version="2.0.0", docs_url="/api/docs")
 app.mount("/static", StaticFiles(directory=Path(__file__).resolve().parent / "static"), name="static")
@@ -328,8 +330,187 @@ async def upload_asset(pid:int,file:UploadFile=File(...),db:Session=Depends(get_
     suffix=Path(file.filename or "").suffix.lower()
     if suffix not in {".png",".jpg",".jpeg",".webp",".wav",".mp3",".m4a"}: raise HTTPException(400,"Chỉ nhận ảnh hoặc âm thanh.")
     folder=project_dir(p)/"assets";folder.mkdir(exist_ok=True)
-    dest=folder/f"{uuid.uuid4().hex[:8]}{suffix}";dest.write_bytes(await file.read())
+    dest=folder/f"{uuid.uuid4().hex[:8]}{suffix}";size=0;max_bytes=MAX_UPLOAD_MB*1024*1024
+    with dest.open("wb") as out:
+        while chunk:=await file.read(1024*1024):
+            size+=len(chunk)
+            if size>max_bytes:
+                dest.unlink(missing_ok=True);raise HTTPException(413,f"File vượt quá {MAX_UPLOAD_MB} MB.")
+            out.write(chunk)
+    p.asset_rights_confirmed=False
+    p.final_human_approval=False
+    if p.status=="approved": p.status="draft"
     audit(db,pid,"asset_uploaded",str(dest));return {"ok":True,"path":str(dest),"filename":dest.name}
+
+@app.post("/api/projects/{pid}/production/start")
+def start_production_pipeline(pid:int,payload:dict|None=None,db:Session=Depends(get_db)):
+    p=db.get(Project,pid)
+    if not p: raise HTTPException(404,"Không tìm thấy dự án")
+    if p.workflow_type!="original_creation": raise HTTPException(400,"Quy trình sáng tác chỉ dùng trong Pipeline B.")
+    references=[s.local_file for s in sorted(p.sources,key=lambda row:row.id) if s.platform=="reference_video" and s.local_file and Path(s.local_file).exists()]
+    if not references: raise HTTPException(400,"Tải video tham khảo lên Studio trước.")
+    assets=project_dir(p)/"assets"
+    if not any(x.suffix.lower() in {".png",".jpg",".jpeg",".webp"} for x in assets.glob("*")):
+        raise HTTPException(400,"Tải ảnh bối cảnh Việt Nam bạn có quyền sử dụng lên mục Tài sản Pipeline B trước.")
+    if not ffmpeg_available() or not shutil.which("ffprobe"):
+        raise HTTPException(503,"Cần cài FFmpeg và ffprobe, thêm cả hai vào PATH.")
+    if not PIPER_EXE or not PIPER_VOICE or not Path(PIPER_EXE).exists() or not Path(PIPER_VOICE).exists():
+        raise HTTPException(503,"Cần cấu hình Piper và model giọng Việt trước khi chạy lồng tiếng.")
+    active=db.query(Job).filter(Job.project_id==pid,Job.job_type=="series_production",Job.status.in_(["queued","running"])).first()
+    if active: raise HTTPException(409,"Quy trình đang chạy; hãy chờ tác vụ hiện tại hoàn tất.")
+    data=payload or {}
+    folder=project_dir(p)/"production"
+    state=folder/"pipeline_status.json"
+    initial={"status":"queued","current_stage":0,"message":"Đang chờ 5 agent","stages":[{"name":f"Agent {i} · {name}","status":"queued","message":"Chờ"} for i,name in enumerate(["Phân tích tham khảo","Sáng tác kịch bản nguyên bản","Đạo diễn phân cảnh","Lồng tiếng và dựng video nháp","Kiểm duyệt nội dung"],1)]}
+    folder.mkdir(parents=True,exist_ok=True);state.write_text(json.dumps(initial,ensure_ascii=False,indent=2),encoding="utf-8")
+    job=Job(project_id=pid,job_type="series_production",status="queued",message="Đang chờ 5 agent chạy lần lượt")
+    p.final_human_approval=False;p.status="processing"
+    db.add(job);db.commit();db.refresh(job)
+    episode_number=max(1,min(int(data.get("episode_number",1)),100))
+    brief_path=project_dir(p)/"inspiration"/"series_brief_vi.md"
+    args=(p.id,job.id,references,folder,brief_path if brief_path.exists() else None,PIPER_EXE,PIPER_VOICE,update_job,(data.get("setting") or "Các địa điểm đẹp tại Việt Nam").strip(),(data.get("direction") or "").strip(),episode_number)
+    submit(run_production_pipeline,*args)
+    audit(db,pid,"series_production_queued",f"job={job.id}; references={len(references)}")
+    return job_out(job)
+
+@app.get("/api/jobs/{jid}/pipeline")
+def get_pipeline_state(jid:int,db:Session=Depends(get_db)):
+    job=db.get(Job,jid)
+    if not job: raise HTTPException(404,"Không tìm thấy job")
+    p=db.get(Project,job.project_id)
+    state=project_dir(p)/"production"/"pipeline_status.json"
+    if not state.exists(): raise HTTPException(404,"Không có trạng thái pipeline")
+    result=json.loads(state.read_text(encoding="utf-8"))
+    if job.status in ("failed","completed") and result.get("status") in ("queued","running"):
+        result["status"]=job.status;result["message"]=job.message
+        for stage in result.get("stages",[]):
+            if stage.get("status")=="running": stage["status"]="failed";stage["message"]=job.message
+    return result
+
+@app.get("/api/jobs/{jid}/preview")
+def preview_job_video(jid:int,db:Session=Depends(get_db)):
+    job=db.get(Job,jid)
+    if not job or not job.result_path or not Path(job.result_path).exists(): raise HTTPException(404,"Video xem trước chưa sẵn sàng")
+    return FileResponse(job.result_path,media_type="video/mp4",filename=Path(job.result_path).name,content_disposition_type="inline")
+
+@app.post("/api/projects/{pid}/inspiration/videos")
+async def upload_inspiration_videos(pid:int, files:list[UploadFile]=File(...), db:Session=Depends(get_db)):
+    p=db.get(Project,pid)
+    if not p: raise HTTPException(404,"Không tìm thấy dự án")
+    if p.workflow_type!="original_creation": raise HTTPException(400,"Video tham khảo chỉ dùng trong Pipeline B.")
+    if not files or len(files)>20: raise HTTPException(400,"Hãy chọn từ 1 đến 20 tập video.")
+    suffixes=[Path(file.filename or "").suffix.lower() for file in files]
+    if any(suffix not in VIDEO_EXTS for suffix in suffixes): raise HTTPException(400,"Có tệp không phải định dạng video được hỗ trợ.")
+    old_sources=[s for s in p.sources if s.platform=="reference_video"]
+    old_paths=[Path(s.local_file) for s in old_sources if s.local_file]
+    folder=project_dir(p)/"references"; folder.mkdir(exist_ok=True)
+    saved=[]
+    for index,(file,suffix) in enumerate(zip(files,suffixes),1):
+        dest=folder/f"episode_{index:02d}_{uuid.uuid4().hex[:8]}{suffix}"
+        size=0; max_bytes=MAX_UPLOAD_MB*1024*1024
+        try:
+            with dest.open("wb") as out:
+                while chunk:=await file.read(1024*1024):
+                    size+=len(chunk)
+                    if size>max_bytes: raise HTTPException(413,f"Mỗi video tối đa {MAX_UPLOAD_MB} MB.")
+                    out.write(chunk)
+        except Exception:
+            dest.unlink(missing_ok=True)
+            for item in saved: item.unlink(missing_ok=True)
+            raise
+        saved.append(dest)
+        db.add(Source(project_id=pid,platform="reference_video",local_file=str(dest),notes=f"Tập tham khảo {index}: {Path(file.filename or dest.name).name}"))
+    for source in old_sources: db.delete(source)
+    db.commit(); audit(db,pid,"inspiration_videos_uploaded",f"episodes={len(saved)}")
+    for old_path in old_paths:
+        if old_path.parent.resolve()==folder.resolve(): old_path.unlink(missing_ok=True)
+    return {"ok":True,"episodes":len(saved),"message":"Đã lưu video tham khảo. Bước kế tiếp sẽ chỉ phân tích mô-típ và nhịp kể."}
+
+@app.post("/api/projects/{pid}/inspiration/analyze")
+def analyze_inspiration(pid:int, payload:dict|None=None, db:Session=Depends(get_db)):
+    p=db.get(Project,pid)
+    if not p: raise HTTPException(404,"Không tìm thấy dự án")
+    if p.workflow_type!="original_creation": raise HTTPException(400,"Phân tích tham khảo chỉ dùng trong Pipeline B.")
+    sources=[s.local_file for s in sorted(p.sources,key=lambda row:row.id) if s.platform=="reference_video" and s.local_file and Path(s.local_file).exists()]
+    if not sources: raise HTTPException(400,"Tải ít nhất một video tham khảo lên trước.")
+    if not ffmpeg_available(): raise HTTPException(503,"Cần cài FFmpeg và thêm vào PATH.")
+    j=Job(project_id=pid,job_type="inspiration_analysis",status="queued",message=f"Đang chờ phân tích {len(sources)} tập")
+    db.add(j); db.commit(); db.refresh(j); jid=j.id
+    preferences=payload or {}
+    setting=(preferences.get("setting") or "Các địa điểm đẹp tại Việt Nam").strip()
+    direction=(preferences.get("direction") or "").strip()
+    def work():
+        dbw=SessionLocal()
+        try:
+            folder=project_dir(dbw.get(Project,pid)) / "inspiration"
+            folder.mkdir(exist_ok=True)
+            notes=[]
+            for index,source in enumerate(sources,1):
+                update_job(jid,"running",int((index-1)/len(sources)*90),f"Đang phân tích tập {index}/{len(sources)}...")
+                notes.append(analyze_episode(Path(source),folder,index))
+            brief=create_original_series_brief(notes,setting,direction)
+            result=folder/"series_brief_vi.md"; result.write_text(brief,encoding="utf-8")
+            update_job(jid,"completed",100,"Đã tạo hồ sơ series nguyên bản; hãy đọc và duyệt trước khi viết tập.",str(result))
+            db2=SessionLocal()
+            try: audit(db2,pid,"inspiration_analysis_completed",f"job={jid}; episodes={len(sources)}")
+            finally: db2.close()
+        except Exception as exc:
+            update_job(jid,"failed",100,"Phân tích tham khảo thất bại.",error=str(exc))
+        finally: dbw.close()
+    submit(work)
+    return job_out(j)
+
+@app.get("/api/projects/{pid}/inspiration/brief")
+def get_inspiration_brief(pid:int):
+    db=SessionLocal()
+    try:
+        p=db.get(Project,pid)
+        if not p: raise HTTPException(404,"Không tìm thấy dự án")
+        f=project_dir(p)/"inspiration"/"series_brief_vi.md"
+        if not f.exists(): raise HTTPException(404,"Chưa có hồ sơ series. Chạy phân tích video trước.")
+        return {"content":f.read_text(encoding="utf-8")}
+    finally: db.close()
+
+@app.put("/api/projects/{pid}/inspiration/brief")
+def save_inspiration_brief(pid:int,payload:dict,db:Session=Depends(get_db)):
+    p=db.get(Project,pid)
+    if not p: raise HTTPException(404,"Không tìm thấy dự án")
+    if p.workflow_type!="original_creation": raise HTTPException(400,"Chỉ Pipeline B lưu hồ sơ sáng tác.")
+    content=(payload.get("content") or "").strip()
+    if not content: raise HTTPException(400,"Hồ sơ series đang trống.")
+    folder=project_dir(p)/"inspiration";folder.mkdir(exist_ok=True)
+    (folder/"series_brief_vi.md").write_text(content,encoding="utf-8")
+    audit(db,pid,"inspiration_brief_edited","User saved edited original series brief")
+    return {"ok":True,"message":"Đã lưu hồ sơ series đã biên tập."}
+
+@app.post("/api/projects/{pid}/inspiration/episode")
+def create_inspired_episode(pid:int,payload:dict,db:Session=Depends(get_db)):
+    p=db.get(Project,pid)
+    if not p: raise HTTPException(404,"Không tìm thấy dự án")
+    if p.workflow_type!="original_creation": raise HTTPException(400,"Chỉ Pipeline B tạo tập nguyên bản.")
+    number=max(1,min(int(payload.get("episode_number",1)),100))
+    brief_path=project_dir(p)/"inspiration"/"series_brief_vi.md"
+    if not brief_path.exists(): raise HTTPException(400,"Hãy phân tích video và tạo hồ sơ series trước.")
+    j=Job(project_id=pid,job_type="original_episode_script",status="queued",message=f"Đang chờ viết tập {number}")
+    db.add(j); db.commit(); db.refresh(j); jid=j.id
+    def work():
+        try:
+            update_job(jid,"running",20,f"Đang viết tập {number}...")
+            content=write_original_episode(brief_path.read_text(encoding="utf-8"),number,(payload.get("direction") or "").strip())
+            db2=SessionLocal()
+            try:
+                p2=db2.get(Project,pid)
+                script=Script(project_id=pid,version=db2.query(Script).filter_by(project_id=pid).count()+1,content=content)
+                db2.add(script); db2.commit(); db2.refresh(script)
+                result=project_dir(p2)/"inspiration"/f"episode_{number:02d}_script_vi.md"
+                result.write_text(content,encoding="utf-8")
+                audit(db2,pid,"original_episode_script_created",f"episode={number}")
+                update_job(jid,"completed",100,f"Đã viết xong tập {number}; hãy biên tập và duyệt.",str(result))
+            finally: db2.close()
+        except Exception as exc:
+            update_job(jid,"failed",100,"Tạo kịch bản thất bại.",error=str(exc))
+    submit(work)
+    return job_out(j)
 
 @app.post("/api/projects/{pid}/render-original")
 def render_original(pid:int,payload:dict,db:Session=Depends(get_db)):

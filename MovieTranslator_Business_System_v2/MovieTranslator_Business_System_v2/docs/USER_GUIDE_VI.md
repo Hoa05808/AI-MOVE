@@ -92,7 +92,16 @@ RAM 16GB: bắt đầu với `small`, CPU, `int8`. Nếu quá chậm hoặc thi�
 6. Tích chọn xác nhận quyền sử dụng tất cả tài sản và bấm **Lưu xác nhận quyền tài sản**. Đây là điều kiện bắt buộc trước khi duyệt cuối.
 7. Cấu hình Piper nếu muốn tạo giọng đọc từ kịch bản.
 8. Chạy kiểm duyệt và người quản trị duyệt cuối.
-9. Bấm **Render slideshow video**. Renderer hiện tạo video dạng slideshow ảnh 16:9; chưa phải hệ thống text-to-video AI. Renderer hiện tạo video dạng slideshow ảnh 16:9; chưa phải hệ thống text-to-video AI.
+9. Bấm **Render slideshow video**. Renderer hiện tạo video dạng slideshow ảnh 16:9; chưa phải hệ thống text-to-video AI.
+
+### Dây chuyền 5 agent từ video tham khảo
+
+1. Trong chi tiết dự án Pipeline B, ở **Studio sáng tác series nguyên bản**, tải 1–20 tập video tham khảo lên.
+2. Chọn bối cảnh và hướng sáng tác. Có thể chạy phân tích riêng để xem hồ sơ series, hoặc chọn tập cần làm rồi chạy **Chạy 5 agent lần lượt**.
+3. Agent 1 nhận dạng một phần lời thoại để rút ra thể loại/nhịp kể; Agent 2 tạo series và kịch bản mới; Agent 3 chia cảnh và viết lời dẫn; Agent 4 tạo giọng Piper, phụ đề và video slideshow từ ảnh trong **Tài sản Pipeline B**; Agent 5 chạy kiểm duyệt nội dung.
+4. Khi hoàn tất, xem video trong trang và tải bản nháp. Kiểm tra báo cáo, xác nhận quyền của ảnh/âm thanh trong giao diện và dùng nút duyệt cuối nếu phù hợp.
+
+Video tham khảo không được chèn vào bản dựng. Đầu ra hình ảnh dùng ảnh đã tải lên; hệ thống chưa tự tạo footage AI, chưa dùng nhiều giọng theo nhân vật và cần Piper/giọng Việt cùng FFmpeg/ffprobe. Pipeline xử lý tuần tự; nếu một agent lỗi thì trạng thái nêu bước lỗi để có thể sửa điều kiện rồi chạy lại.
 
 ## 6. Piper TTS tiếng Việt (tùy chọn)
 
