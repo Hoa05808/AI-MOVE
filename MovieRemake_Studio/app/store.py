@@ -16,7 +16,22 @@ STAGE_NAMES = {
     "render": "4 · Vẽ cảnh, lồng tiếng & dựng video",
     "review": "5 · Kiểm duyệt",
 }
+STAGE_NAMES_DUB = {
+    "recognize": "1 · Nhận dạng lời thoại & phân tích",
+    "translate": "2 · Dịch sang tiếng Việt",
+    "script": "3 · Trau chuốt lời thoại & tách giọng gốc",
+    "render": "4 · Lồng tiếng Việt & phụ đề",
+    "review": "5 · Kiểm duyệt",
+}
+
+
+def stage_names(p: dict) -> dict:
+    return STAGE_NAMES_DUB if p["options"].get("mode") == "dub" else STAGE_NAMES
+
+
 DEFAULT_OPTIONS = {
+    "mode": "remake",            # remake = brand-new film · dub = original picture with Vietnamese voices
+    "rights_confirmed": False,   # dub mode: user confirms they may use the source video
     "setting": "Việt Nam hiện đại",
     "style": "Điện ảnh chân thực",
     "aspect": "9:16",

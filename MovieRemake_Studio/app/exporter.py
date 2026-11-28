@@ -3,11 +3,19 @@ import re
 import shutil
 import unicodedata
 import zipfile
-from datetime import datetime
 from pathlib import Path
 
 from app import store
 from app.config import export_dir
+
+
+def export_name(p: dict) -> str:
+    """'<video file name> - lồng tiếng', Vietnamese kept; only characters Windows forbids are removed."""
+    original = (p.get("source") or {}).get("original_name") or ""
+    stem = Path(original).stem if original else p["title"]
+    clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", stem)
+    clean = " ".join(clean.split()).strip(" .") or "video"
+    return f"{clean[:100]} - lồng tiếng"
 
 
 def safe_name(title: str) -> str:
@@ -53,11 +61,21 @@ def export(pid: str) -> dict:
 
     base = export_dir()
     base.mkdir(parents=True, exist_ok=True)
-    name = safe_name((p.get("script") or {}).get("title") or p["title"])
+    name = export_name(p)
     old = (p.get("export") or {}).get("folder")
-    folder = Path(old) if old and Path(old).parent == base else base / f"{name}_{datetime.now():%Y%m%d_%H%M}"
+    old_path = Path(old) if old else None
+    mine = old_path is not None and old_path.parent == base  # only ever delete this project's own previous export
+    folder = base / name
+    if folder.exists() and not (mine and old_path == folder):
+        n = 2  # another project already exported a video with the same name: keep both
+        while (base / f"{name} ({n})").exists() and not (mine and old_path == base / f"{name} ({n})"):
+            n += 1
+        folder = base / f"{name} ({n})"
+    if mine and old_path.exists():
+        shutil.rmtree(old_path)
+        (old_path.parent / (old_path.name + ".zip")).unlink(missing_ok=True)
     if folder.exists():
-        shutil.rmtree(folder)  # re-export replaces this project's previous export only
+        shutil.rmtree(folder)
     folder.mkdir(parents=True)
 
     shutil.copy2(video, folder / f"{name}.mp4")
@@ -83,13 +101,11 @@ def export(pid: str) -> dict:
             credits.append(f"- {s.get('provider', '')} · {s.get('author', '')} · {s['page']}")
         (folder / "nguon_canh_quay.txt").write_text("\n".join(credits) + "\n", encoding="utf-8-sig")
 
-    zip_path = folder.with_suffix(".zip")
+    zip_path = folder.parent / (folder.name + ".zip")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as z:  # mp4/jpg are already compressed
         for f in sorted(folder.rglob("*")):
             if f.is_file():
                 z.write(f, f"{folder.name}/{f.relative_to(folder).as_posix()}")
-    if old and Path(old) != folder:
-        Path(old).with_suffix(".zip").unlink(missing_ok=True)
 
     info = {"folder": str(folder), "zip": str(zip_path), "at": store.now(),
             "files": sorted(f.relative_to(folder).as_posix() for f in folder.rglob("*") if f.is_file())}

@@ -47,9 +47,12 @@ def technical(p: dict, folder: Path) -> list[dict]:
     out = []
     dur = video.duration(f)
     w, h = video.video_size(f)
-    origin = ("cảnh quay thật từ thư viện video miễn phí bản quyền (" + ", ".join(r.get("providers") or ["stock"]) + ")"
-              if r.get("source") == "pexels" else "khung hình do AI vẽ mới")
-    out.append({"severity": "pass", "category": "kỹ thuật", "message": f"Video {w}x{h}, dài {dur:.0f} giây; {origin}, không dùng cảnh của video gốc."})
+    if r.get("mode") == "dub":
+        out.append({"severity": "pass", "category": "kỹ thuật", "message": f"Video {w}x{h}, dài {dur:.0f} giây; hình gốc, giọng gốc đã tách bỏ, lồng tiếng Việt + phụ đề Việt."})
+    else:
+        origin = ("cảnh quay thật từ thư viện video miễn phí bản quyền (" + ", ".join(r.get("providers") or ["stock"]) + ")"
+                  if r.get("source") == "pexels" else "khung hình do AI vẽ mới")
+        out.append({"severity": "pass", "category": "kỹ thuật", "message": f"Video {w}x{h}, dài {dur:.0f} giây; {origin}, không dùng cảnh của video gốc."})
     if not video.has_audio(f):
         out.append({"severity": "critical", "category": "kỹ thuật", "message": "Video không có âm thanh."})
     if dur < 10:
@@ -97,12 +100,52 @@ def ai_review(p: dict) -> tuple[list[dict], int | None]:
     return findings, score
 
 
+def dub_findings(p: dict) -> tuple[list[dict], int | None]:
+    lines = [s.get("dub") or s.get("vi") or "" for s in p.get("transcript") or []]
+    text = " ".join(lines).lower()
+    hits = [k for k in SENSITIVE if k in text]
+    out = [{"severity": "review" if hits else "pass", "category": "nội dung",
+            "message": ("Có từ khóa nhạy cảm cần xem lại ngữ cảnh: " + ", ".join(hits)) if hits else "Không có từ khóa nhạy cảm trong lời lồng tiếng."},
+           {"severity": "review", "category": "bản quyền",
+            "message": "Video giữ nguyên hình ảnh gốc. Chỉ đăng khi bạn có quyền sử dụng/phát hành video này; "
+                       "nền tảng nhận diện video đăng lại qua hình ảnh và âm thanh, không chỉ qua logo."}]
+    empty = sum(1 for l in lines if not l.strip())
+    if empty:
+        out.append({"severity": "review", "category": "lồng tiếng", "message": f"{empty} câu chưa có lời lồng tiếng."})
+    if not gemini.has_key():
+        return out, None
+    sample = [{"goc": s.get("vi", ""), "long_tieng": s.get("dub", "")} for s in (p.get("transcript") or [])][:150]
+    prompt = ("Đánh giá lời lồng tiếng tiếng Việt của một phim ngắn (so với bản dịch sát nghĩa). Kiểm tra: câu nào sai ý, "
+              "khó hiểu, thiếu tự nhiên; nội dung vi phạm nguyên tắc cộng đồng TikTok/YouTube.\n"
+              f"Dữ liệu: {json.dumps(sample, ensure_ascii=False)[:14000]}\n"
+              'Trả JSON: {"score": 0-100, "issues": [{"severity": "critical|review|info", "category": "...", "message": "tiếng Việt"}], "summary": "..."}')
+    try:
+        res = gemini.generate_json(prompt, "Bạn là biên tập viên kiểm duyệt lồng tiếng. Chỉ trả JSON.", temperature=0.2)
+    except Exception as exc:
+        out.append({"severity": "info", "category": "AI", "message": f"Kiểm duyệt AI lỗi, bỏ qua: {exc}"})
+        return out, None
+    for it in res.get("issues") or []:
+        sev = it.get("severity") if it.get("severity") in ("critical", "review", "info") else "info"
+        out.append({"severity": sev, "category": "AI · " + str(it.get("category", "")), "message": str(it.get("message", ""))})
+    if res.get("summary"):
+        out.append({"severity": "info", "category": "AI · nhận xét", "message": str(res["summary"])})
+    try:
+        return out, int(res.get("score"))
+    except (TypeError, ValueError):
+        return out, None
+
+
 def run(p: dict, folder: Path) -> dict:
-    findings = technical(p, folder) + keywords(p)
-    orig_findings, _ = originality(p)
-    findings += orig_findings
-    ai_findings, ai_score = ai_review(p)
-    findings += ai_findings
+    findings = technical(p, folder)
+    if p["options"].get("mode") == "dub":
+        more, ai_score = dub_findings(p)
+        findings += more
+    else:
+        findings += keywords(p)
+        orig_findings, _ = originality(p)
+        findings += orig_findings
+        ai_findings, ai_score = ai_review(p)
+        findings += ai_findings
     score = 100 - 15 * sum(f["severity"] == "review" for f in findings) - 50 * sum(f["severity"] == "critical" for f in findings)
     if ai_score is not None:
         score = min(score, ai_score)

@@ -11,6 +11,14 @@ const STAGE_HELP = {
   render: "Vẽ nhân vật + khung cảnh Việt Nam mới, lồng tiếng, phụ đề, dựng video.",
   review: "Kiểm tra nội dung, độ nguyên bản, kỹ thuật. Bạn duyệt cuối.",
 };
+const DUB_NAMES = { ...STAGE_NAMES, script: "3 · Trau chuốt & tách giọng", render: "4 · Lồng tiếng & phụ đề" };
+const DUB_HELP = {
+  ...STAGE_HELP,
+  script: "AI biên tập lời thoại cho tự nhiên, hấp dẫn, vừa thời lượng; tách giọng gốc, giữ nhạc nền; tìm phụ đề chữ cũ.",
+  render: "Lồng tiếng Việt từng nhân vật đúng thời điểm, che phụ đề cũ, gắn phụ đề Việt trên hình gốc.",
+};
+const isDub = (p) => p && p.options && p.options.mode === "dub";
+const namesOf = (p) => (isDub(p) ? DUB_NAMES : STAGE_NAMES);
 const STATUS_VI = { pending: "Chưa chạy", running: "Đang chạy", completed: "Xong", failed: "Lỗi" };
 const SETTINGS_PRESETS = ["Việt Nam hiện đại", "Hà Nội phố cổ", "Sài Gòn sôi động", "Hội An cổ kính", "Đà Lạt mộng mơ",
   "Miền Tây sông nước", "Tây Bắc núi rừng", "Làng quê Bắc Bộ", "Biển Nha Trang", "Huế trầm mặc"];
@@ -55,7 +63,11 @@ async function loadProjects() {
   const list = await api("/api/projects");
   $("#projectList").innerHTML = list.length ? list.map((p) => `
     <div class="proj ${p.id === state.pid ? "active" : ""}" onclick="openProject('${p.id}')">
-      <div class="t">${esc(p.title)}</div>
+      <div class="proj-head"><div class="t">${esc(p.title)}</div>
+        ${p.job && ["queued", "running"].includes(p.job.status)
+          ? `<button class="del" title="Dừng tác vụ để ưu tiên dự án khác hoặc để xoá" onclick="event.stopPropagation(); stopJob('${p.id}')"
+              ${p.job.cancel_requested ? "disabled" : ""}>${p.job.cancel_requested ? "Đang dừng…" : "⏹ Dừng"}</button>`
+          : `<button class="del" title="Xoá dự án" onclick="event.stopPropagation(); deleteProjectById('${p.id}', this)">🗑 Xoá</button>`}</div>
       <div class="dots">${STAGES.map((s) => `<span class="dot ${p.stages[s]}" title="${STAGE_NAMES[s]}: ${STATUS_VI[p.stages[s]]}"></span>`).join("")}</div>
     </div>`).join("") : `<div class="muted small">Chưa có dự án.</div>`;
 }
@@ -94,9 +106,31 @@ async function showHome() {
     <div style="margin-top:16px"><button class="primary" onclick="showNew()">＋ Tạo dự án mới</button></div>`;
 }
 
+function modeFields(o = {}) {
+  const dub = (o.mode || "dub") === "dub";
+  return `
+    <label>Chế độ</label>
+    <select name="mode" onchange="toggleMode(this.form)">
+      <option value="dub" ${dub ? "selected" : ""}>🎙 Lồng tiếng video gốc — giữ hình gốc, thay giọng bằng tiếng Việt + phụ đề Việt</option>
+      <option value="remake" ${!dub ? "selected" : ""}>🎬 Dựng phim mới — viết truyện mới, hình ảnh mới hoàn toàn</option>
+    </select>
+    <div class="dub-only" ${dub ? "" : "hidden"}>
+      <label class="row" style="color:var(--text);margin-top:10px"><input type="checkbox" name="rights_confirmed" value="true" style="width:auto" ${o.rights_confirmed ? "checked" : ""}>
+        Tôi xác nhận có quyền sử dụng / phát hành video này (tự quay, được chủ sở hữu cho phép hoặc đã mua bản quyền)</label>
+      <p class="muted small">Logo/watermark của chủ sở hữu sẽ được giữ nguyên. Nếu bạn có quyền, hãy xin chủ sở hữu bản gốc không logo.</p>
+    </div>`;
+}
+
+function toggleMode(form) {
+  const dub = form.mode.value === "dub";
+  form.querySelectorAll(".dub-only").forEach((el) => { el.hidden = !dub; });
+  form.querySelectorAll(".remake-only").forEach((el) => { el.hidden = dub; });
+}
+
 function optionFields(o = {}) {
   const setting = o.setting || SETTINGS_PRESETS[0];
-  return `
+  const hide = (o.mode || "dub") === "dub" ? "hidden" : "";
+  return `<div class="remake-only" ${hide}>
     <div class="grid g2">
       <div><label>Bối cảnh Việt Nam</label>
         <input name="setting" list="settingList" value="${esc(setting)}" placeholder="Chọn hoặc tự gõ">
@@ -114,7 +148,8 @@ function optionFields(o = {}) {
       <option value="ai" ${o.visual_source === "ai" ? "selected" : ""}>🖼 Ảnh AI vẽ — mỗi cảnh một ảnh có chuyển động máy quay</option>
     </select>
     <label>Ghi chú cho biên kịch AI (tuỳ chọn)</label>
-    <textarea name="direction" rows="3" placeholder="Ví dụ: kết thúc có hậu, nhân vật chính là cô giáo trẻ, thêm chút hài hước...">${esc(o.direction || "")}</textarea>`;
+    <textarea name="direction" rows="3" placeholder="Ví dụ: kết thúc có hậu, nhân vật chính là cô giáo trẻ, thêm chút hài hước...">${esc(o.direction || "")}</textarea>
+    </div>`;
 }
 
 function showNew() {
@@ -123,12 +158,12 @@ function showNew() {
     <h1>Dự án mới</h1>
     <p class="muted">Video gốc chỉ dùng để AI nghe và hiểu cốt truyện. Video kết quả được vẽ và lồng tiếng mới hoàn toàn.</p>
     <form id="newForm" class="card" style="max-width:820px">
-      <label>Tên dự án</label><input name="title" placeholder="Để trống sẽ lấy theo tên file">
-      <label>Video gốc</label>
+      <label>Video gốc <span class="muted">(tên dự án tự lấy theo tên file video)</span></label>
       <div class="drop" id="drop" onclick="$('#fileInput').click()">
         <div id="dropText">📁 Bấm để chọn video (mp4, mkv, mov...)</div>
         <input type="file" id="fileInput" name="file" accept="video/*" hidden>
       </div>
+      ${modeFields()}
       ${optionFields()}
       <div class="row" style="margin-top:16px">
         <label class="row" style="margin:0;color:var(--text)"><input type="checkbox" name="autorun" checked style="width:auto"> Chạy luôn cả 5 bước sau khi tải lên</label>
@@ -139,7 +174,7 @@ function showNew() {
     </form>`;
   $("#fileInput").onchange = (e) => {
     const f = e.target.files[0];
-    $("#dropText").textContent = f ? `🎞 ${f.name} — ${(f.size / 1048576).toFixed(1)} MB` : "📁 Bấm để chọn video";
+    $("#dropText").textContent = f ? `🎞 ${f.name} — ${(f.size / 1048576).toFixed(1)} MB · dự án: “${f.name.replace(/\.[^.]+$/, "")}”` : "📁 Bấm để chọn video";
   };
   $("#newForm").onsubmit = (e) => { e.preventDefault(); createProject(e.target); };
 }
@@ -147,6 +182,7 @@ function showNew() {
 function createProject(form) {
   const fd = new FormData(form);
   if (!$("#fileInput").files[0]) return toast("Hãy chọn video.", true);
+  if (fd.get("mode") === "dub" && !fd.get("rights_confirmed")) return toast("Chế độ lồng tiếng video gốc cần bạn tích ô xác nhận quyền sử dụng video.", true);
   const autorun = fd.get("autorun"); fd.delete("autorun");
   $("#createBtn").disabled = true;
   const bar = $("#upProg"); bar.hidden = false;
@@ -252,6 +288,7 @@ async function poll() {
     stopPoll();
     if (status === "completed") toast("✅ Tác vụ hoàn tất.");
     if (status === "failed") toast("Tác vụ bị lỗi: " + (p.job.error || ""), true);
+    if (status === "cancelled") toast("⏹ Đã dừng tác vụ.");
     renderProject();
     loadProjects();
     return;
@@ -264,17 +301,19 @@ async function poll() {
 
 function renderProject() {
   const p = state.project;
-  const tabs = [["overview", "Tổng quan"], ["transcript", "Bản gốc & bản dịch"], ["analysis", "Phân tích"], ["script", "Kịch bản mới"],
-    ["render", "Dựng video"], ["review", "Kiểm duyệt & xuất"], ["options", "Tuỳ chọn"]];
+  const tabs = [["overview", "Tổng quan"], ["transcript", isDub(p) ? "Lời thoại & lồng tiếng" : "Bản gốc & bản dịch"], ["analysis", "Phân tích"],
+    ["script", isDub(p) ? "Giọng & phụ đề" : "Kịch bản mới"], ["render", isDub(p) ? "Video lồng tiếng" : "Dựng video"],
+    ["review", "Kiểm duyệt & xuất"], ["options", "Tuỳ chọn"]];
   $("#main").innerHTML = `
     <div class="head">
       <div><h1>${esc(p.title)}</h1>
       <div class="muted small">Video gốc: ${esc(p.source ? p.source.original_name : "—")} ${p.source && p.source.size_mb ? `· ${p.source.size_mb} MB` : ""}
         ${p.source && p.source.duration ? `· ${fmtTime(p.source.duration)}` : ""} ${p.source && p.source.language ? `· ngôn ngữ: ${esc(p.source.language)}` : ""}
-        · ${esc(p.options.setting)} · ${esc(p.options.style)} · ${esc(p.options.aspect)}</div></div>
+        · ${isDub(p) ? "🎙 Lồng tiếng video gốc" : `🎬 Dựng phim mới · ${esc(p.options.setting)} · ${esc(p.options.style)} · ${esc(p.options.aspect)}`}</div></div>
       <span class="spacer"></span>
       <button class="primary" onclick="runStage('all')" ${busy() ? "disabled" : ""}>▶ Chạy các bước còn lại</button>
-      <button class="danger" onclick="deleteProject()" ${busy() ? "disabled" : ""}>Xoá</button>
+      <button onclick="resetProject()" title="Giữ video gốc và tuỳ chọn, xoá mọi kết quả để chạy lại" ${busy() ? "disabled" : ""}>↺ Làm lại từ đầu</button>
+      <button class="danger" onclick="deleteProject()" ${busy() ? "disabled" : ""}>🗑 Xoá</button>
     </div>
     <div id="pipeline" class="grid g5">${pipelineHtml(p)}</div>
     <div id="jobbar" class="jobbar">${jobHtml(p)}</div>
@@ -286,12 +325,13 @@ function renderProject() {
 function switchTab(t) { state.tab = t; renderProject(); }
 
 function pipelineHtml(p) {
+  const help = isDub(p) ? DUB_HELP : STAGE_HELP;
   return STAGES.map((s) => {
     const st = p.stages[s];
     return `<div class="card stage">
-      <div class="name">${STAGE_NAMES[s]}</div>
+      <div class="name">${namesOf(p)[s]}</div>
       <span class="chip ${st.status}">${STATUS_VI[st.status]}</span>
-      <div class="msg">${esc(st.message || STAGE_HELP[s])}</div>
+      <div class="msg">${esc(st.message || help[s])}</div>
       <div class="row">
         <button class="sm" onclick="runStage('${s}')" ${busy() ? "disabled" : ""}>${st.status === "completed" ? "Chạy lại" : "Chạy"}</button>
         ${s !== "review" ? `<button class="sm ghost" title="Chạy bước này và tất cả các bước sau" onclick="runStage('${s}', true)" ${busy() ? "disabled" : ""}>→ đến hết</button>` : ""}
@@ -303,9 +343,14 @@ function jobHtml(p) {
   const j = p.job;
   if (!j) return "";
   if (["queued", "running"].includes(j.status)) {
-    return `<div class="card"><div class="row"><b>⏳ ${esc(j.label)}</b><span class="spacer"></span><span class="muted small">${j.progress}%</span></div>
-      <div class="progress"><div style="width:${j.progress}%"></div></div><div class="muted small">${esc(j.message)}</div></div>`;
+    const stopping = j.cancel_requested;
+    return `<div class="card"><div class="row"><b>${j.status === "queued" ? "🕒 Đang chờ tới lượt" : "⏳"} ${esc(j.label)}</b><span class="spacer"></span>
+        <span class="muted small">${j.progress}%</span>
+        <button class="sm danger" onclick="stopJob('${p.id}')" ${stopping ? "disabled" : ""}>${stopping ? "Đang dừng…" : "⏹ Dừng"}</button></div>
+      <div class="progress"><div style="width:${j.progress}%"></div></div><div class="muted small">${esc(j.message)}
+        ${stopping ? " — nếu đang chờ AI trả lời thì sẽ dừng ngay khi AI trả lời xong." : ""}</div></div>`;
   }
+  if (j.status === "cancelled") return `<div class="card"><span class="muted">⏹ Đã dừng: ${esc(j.label)}. Các bước đã xong vẫn được giữ — bấm Chạy để tiếp tục.</span></div>`;
   if (j.status === "failed") return `<div class="card" style="border-color:var(--bad)"><b>Tác vụ lỗi:</b> ${esc(j.label)}<div class="err">${esc(j.error)}</div></div>`;
   return "";
 }
@@ -319,8 +364,37 @@ async function runStage(stage, cont = false, extra = {}) {
 }
 
 async function deleteProject() {
-  if (!confirm(`Xoá vĩnh viễn dự án "${state.project.title}" cùng toàn bộ video, ảnh, âm thanh? Không thể hoàn tác.`)) return;
-  await guard(async () => { await api(`/api/projects/${state.pid}`, { method: "DELETE" }); toast("Đã xoá dự án."); showHome(); });
+  await deleteProjectById(state.pid);
+}
+
+async function stopJob(pid) {
+  await guard(async () => {
+    const p = await api(`/api/projects/${pid}/cancel`, { method: "POST" });
+    if (pid === state.pid) { state.project = p; $("#jobbar").innerHTML = jobHtml(p); $("#pipeline").innerHTML = pipelineHtml(p); ensurePoll(); }
+    toast(p.job.status === "cancelled" ? "Đã bỏ khỏi hàng chờ." : "Đang dừng tác vụ...");
+    loadProjects();
+  });
+}
+
+async function resetProject() {
+  if (!confirm(`Làm lại dự án "${state.project.title}" từ đầu?\nGiữ video gốc và tuỳ chọn; xoá nhận dạng, bản dịch, kịch bản/lời lồng tiếng, video đã dựng và kết quả kiểm duyệt.`)) return;
+  await guard(async () => {
+    state.project = await api(`/api/projects/${state.pid}/reset`, { method: "POST" });
+    state.tab = "overview";
+    toast("Đã reset dự án. Bấm ▶ Chạy các bước còn lại để làm lại.");
+    renderProject(); loadProjects();
+  });
+}
+
+async function deleteProjectById(pid, btn) {
+  const title = btn ? btn.closest(".proj").querySelector(".t").textContent : state.project.title;
+  if (!confirm(`Xoá vĩnh viễn dự án "${title}" cùng toàn bộ video, âm thanh, phụ đề trong dự án?\n` +
+    "Không thể hoàn tác. (Thư mục phim đã xuất ở ổ D vẫn được giữ.)")) return;
+  await guard(async () => {
+    await api(`/api/projects/${pid}`, { method: "DELETE" });
+    toast("Đã xoá dự án.");
+    if (pid === state.pid) showHome(); else loadProjects();
+  });
 }
 
 // ------------------------------------------------------------------ tabs
@@ -328,8 +402,8 @@ function tabHtml(p) {
   switch (state.tab) {
     case "transcript": return transcriptTab(p);
     case "analysis": return analysisTab(p);
-    case "script": return scriptTab(p);
-    case "render": return renderTab(p);
+    case "script": return isDub(p) ? dubTab(p) : scriptTab(p);
+    case "render": return isDub(p) ? dubRenderTab(p) : renderTab(p);
     case "review": return reviewTab(p);
     case "options": return optionsTab(p);
     default: return overviewTab(p);
@@ -337,7 +411,7 @@ function tabHtml(p) {
 }
 
 function afterTab(p) {
-  if (state.tab === "script" && p.script) bindScriptEditor();
+  if (state.tab === "script" && (p.script || p.dub)) bindScriptEditor();
 }
 
 function overviewTab(p) {
@@ -345,9 +419,13 @@ function overviewTab(p) {
   return `<div class="grid g2">
     <div class="card"><h3>Video kết quả</h3>
       ${r && r.video ? `<video controls src="${fileUrl(r.video)}"></video>` : `<div class="empty">Chưa có video. Chạy các bước để tạo.</div>`}</div>
-    <div class="card"><h3>${p.script ? esc(p.script.title) : "Kịch bản mới"}</h3>
+    <div class="card">${isDub(p) ? `<h3>Lồng tiếng video gốc</h3>
+      ${p.dub ? `<p class="small">${p.transcript.filter((s) => s.dub).length} câu lồng tiếng đã trau chuốt · ${Object.keys(p.dub.voices).length} người nói ·
+        ${p.dub.band.present ? "che phụ đề chữ cũ" : "không có phụ đề chữ cũ"}</p>
+        <p class="muted small">${esc((p.analysis || {}).summary || "")}</p>` : `<div class="empty">Chạy bước 3 để trau chuốt lời thoại và tách giọng.</div>`}`
+      : `<h3>${p.script ? esc(p.script.title) : "Kịch bản mới"}</h3>
       ${p.script ? `<p>${esc(p.script.logline)}</p><p class="muted small">${esc(p.script.inspiration_note || "")}</p>
-        <p class="small">${p.script.characters.length} nhân vật · ${p.script.scenes.length} cảnh</p>` : `<div class="empty">Chưa có kịch bản.</div>`}
+        <p class="small">${p.script.characters.length} nhân vật · ${p.script.scenes.length} cảnh</p>` : `<div class="empty">Chưa có kịch bản.</div>`}`}
       ${p.review ? `<h3 style="margin-top:14px">Kiểm duyệt: <span class="chip ${p.review.decision}">${p.review.decision}</span> ${p.review.score}/100</h3>
         <p class="muted small">${p.approval ? (p.approval.approved ? "✅ Bạn đã duyệt." : "❌ Bạn đã từ chối.") : "Chờ bạn duyệt ở tab Kiểm duyệt & xuất."}</p>` : ""}
       ${p.approval && p.approval.approved && p.export ? `<div class="row" style="margin-top:8px"><span class="small" style="overflow-wrap:anywhere">📦 ${esc(p.export.folder)}</span>
@@ -359,18 +437,84 @@ function overviewTab(p) {
 function transcriptTab(p) {
   if (!p.transcript.length) return `<div class="empty">${p.stages.recognize.status === "completed" ? "Video không có lời thoại." : "Chạy bước 1 để nhận dạng lời thoại."}</div>`;
   const hasVi = p.transcript.some((s) => s.vi);
+  const hasDub = p.transcript.some((s) => s.dub);
   return `<div class="row" style="margin-bottom:10px"><span class="muted small">${p.transcript.length} câu. Bản dịch này dùng để hiểu truyện; video mới sẽ có lời thoại khác.</span><span class="spacer"></span>
       ${hasVi ? `<a href="${fileUrl("work/ban_dich_goc_vi.srt", true)}"><button class="sm">⬇ Tải SRT bản dịch</button></a>` : ""}
       <button class="sm primary" onclick="saveTranslation()" ${busy() ? "disabled" : ""}>Lưu bản dịch</button></div>
-    <div class="card" style="padding:4px 10px"><table><tr><th>Thời gian</th><th>Người nói</th><th>Lời gốc</th><th>Tiếng Việt</th></tr>
+    ${hasDub ? `<p class="muted small">Cột cuối là lời lồng tiếng AI đã trau chuốt (tự nhiên, vừa thời lượng). Sửa cột này rồi Lưu, sau đó chạy lại bước 4 — không cần tách giọng lại.</p>` : ""}
+    <div class="card" style="padding:4px 10px"><table><tr><th>Thời gian</th><th>Người nói</th><th>Lời gốc</th><th>Bản dịch sát nghĩa</th>${hasDub ? "<th>Lời lồng tiếng</th>" : ""}</tr>
     ${p.transcript.map((s, i) => `<tr><td class="time">${fmtTime(s.start)}<br>${fmtTime(s.end)}</td><td class="spk">${esc(s.speaker)}</td>
-      <td class="orig">${esc(s.text)}</td><td><textarea class="vi" data-i="${i}" rows="1">${esc(s.vi)}</textarea></td></tr>`).join("")}
+      <td class="orig">${esc(s.text)}</td><td><textarea class="vi" data-i="${i}" rows="1">${esc(s.vi)}</textarea></td>
+      ${hasDub ? `<td><textarea class="dubline" data-i="${i}" rows="1">${esc(s.dub || "")}</textarea></td>` : ""}</tr>`).join("")}
     </table></div>`;
 }
 
 async function saveTranslation() {
   const vi = [...document.querySelectorAll("textarea.vi")].map((t) => t.value);
-  await guard(async () => { state.project = await api(`/api/projects/${state.pid}/translation`, { method: "PUT", body: { vi } }); toast("Đã lưu bản dịch."); renderProject(); });
+  const dubEls = [...document.querySelectorAll("textarea.dubline")];
+  const body = { vi };
+  if (dubEls.length) body.dub = dubEls.map((t) => t.value);
+  await guard(async () => { state.project = await api(`/api/projects/${state.pid}/translation`, { method: "PUT", body }); toast("Đã lưu."); renderProject(); });
+}
+
+// ---- dubbing mode tabs
+function dubTab(p) {
+  const d = p.dub;
+  if (!d) return `<div class="empty">Chạy bước 3 để AI trau chuốt lời thoại, chọn giọng và tách giọng gốc.</div>`;
+  const b = d.band;
+  const counts = {};
+  p.transcript.forEach((s) => { counts[s.speaker || "?"] = (counts[s.speaker || "?"] || 0) + 1; });
+  return `<div class="row" style="margin-bottom:12px"><span class="muted small">Đổi giọng, vùng che phụ đề hoặc âm lượng nền xong bấm Lưu, rồi chạy lại bước 4.</span>
+      <span class="spacer"></span><button class="primary" onclick="saveDubSettings()" ${busy() ? "disabled" : ""}>Lưu</button></div>
+    <h2>Giọng từng người nói</h2>
+    <div class="grid g2" id="dubVoices">${Object.entries(d.voices).map(([label, v]) => `
+      <div class="card" data-label="${esc(label)}"><b>${esc(label)}</b> <span class="muted small">${esc(v.gender)} · ${esc(v.age)} tuổi · ${counts[label] || 0} câu</span>
+        <div class="grid g3"><div><label>Giọng</label><select data-v="voice">${voiceOptions(v.voice)}</select></div>
+        <div><label>Tốc độ %</label><input data-v="rate" type="number" min="-50" max="50" value="${v.rate}"></div>
+        <div><label>Cao độ Hz</label><input data-v="pitch" type="number" min="-50" max="50" value="${v.pitch}"></div></div>
+        <button class="sm" style="margin-top:8px" onclick="previewDubVoice(this)">🔊 Nghe thử</button></div>`).join("")}</div>
+    <h2>Phụ đề chữ cũ trên hình</h2>
+    <div class="card">
+      <label class="row" style="color:var(--text)"><input type="checkbox" id="bandOn" style="width:auto" ${b.present ? "checked" : ""}> Che dải phụ đề chữ cũ (làm mờ) và đặt phụ đề Việt vào đó</label>
+      <div class="grid g2"><div><label>Mép trên dải (% chiều cao)</label><input id="bandTop" type="number" min="0" max="99" value="${Math.round(b.top * 100)}"></div>
+      <div><label>Mép dưới dải (% chiều cao)</label><input id="bandBottom" type="number" min="1" max="100" value="${Math.round(b.bottom * 100)}"></div></div>
+      <p class="muted small">Chỉ che dòng phụ đề lời thoại. Logo / watermark của chủ sở hữu được giữ nguyên.</p>
+      <label>Âm lượng nhạc nền & tiếng động gốc: <b id="bgLabel">${Math.round((d.bg_volume ?? 1) * 100)}%</b></label>
+      <input type="range" id="bgVol" min="0" max="150" value="${Math.round((d.bg_volume ?? 1) * 100)}" oninput="$('#bgLabel').textContent=this.value+'%'">
+    </div>`;
+}
+
+async function saveDubSettings() {
+  const voices = {};
+  document.querySelectorAll("#dubVoices [data-label]").forEach((el) => {
+    voices[el.dataset.label] = { voice: el.querySelector('[data-v="voice"]').value, rate: +el.querySelector('[data-v="rate"]').value || 0,
+      pitch: +el.querySelector('[data-v="pitch"]').value || 0 };
+  });
+  const body = { voices, bg_volume: +$("#bgVol").value / 100,
+    band: { present: $("#bandOn").checked, top: +$("#bandTop").value / 100, bottom: +$("#bandBottom").value / 100 } };
+  await guard(async () => { state.project = await api(`/api/projects/${state.pid}/dub-settings`, { method: "PUT", body }); toast("Đã lưu. Chạy lại bước 4 để áp dụng."); renderProject(); });
+}
+
+async function previewDubVoice(btn) {
+  const el = btn.closest("[data-label]");
+  const label = el.dataset.label;
+  const line = (state.project.transcript.find((s) => (s.speaker || "?") === label) || {}).dub || "Xin chào, đây là giọng thử.";
+  const body = { voice: el.querySelector('[data-v="voice"]').value, rate: +el.querySelector('[data-v="rate"]').value || 0,
+    pitch: +el.querySelector('[data-v="pitch"]').value || 0, text: line };
+  try {
+    const r = await fetch("/api/voice-preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error((await r.json()).detail);
+    new Audio(URL.createObjectURL(await r.blob())).play();
+  } catch (e) { toast(e.message, true); }
+}
+
+function dubRenderTab(p) {
+  const r = p.render;
+  return `<div class="card"><h3>Video lồng tiếng</h3>
+    ${r && r.video ? `<video controls src="${fileUrl(r.video)}"></video><p class="small muted">${r.size} · ${r.duration}s</p>
+      <a href="${fileUrl(r.srt, true)}"><button class="sm">⬇ Phụ đề SRT</button></a>` : `<div class="empty">${p.dub ? "Bấm nút dưới để lồng tiếng." : "Cần chạy bước 3 trước."}</div>`}
+    <div class="row" style="margin-top:12px">
+      <button class="primary" onclick="runStage('render', true)" ${busy() || !p.dub ? "disabled" : ""}>🎙 Lồng tiếng & xuất video nháp</button></div></div>`;
 }
 
 function analysisTab(p) {
@@ -562,7 +706,12 @@ async function removeBgm() {
 // ---- review tab
 function reviewTab(p) {
   const r = p.review;
-  if (!r) return `<div class="empty">Chạy bước 5 sau khi dựng video để kiểm duyệt.</div>`;
+  if (!r) {
+    const why = busy() ? "Phần mềm đang chạy các bước — nút Duyệt sẽ hiện khi bước 5 (kiểm duyệt) chạy xong."
+      : p.render && p.render.video ? "Bấm Chạy ở ô “5 · Kiểm duyệt” phía trên, xong sẽ duyệt được."
+      : "Cần dựng video (bước 4) rồi kiểm duyệt (bước 5) trước khi duyệt và xuất.";
+    return `<div class="empty">${why}</div>`;
+  }
   const approved = p.approval && p.approval.approved;
   return `<div class="grid g2">
     <div class="card"><h3>Kết quả tự động: <span class="chip ${r.decision}">${r.decision}</span> · ${r.score}/100</h3>
@@ -571,11 +720,14 @@ function reviewTab(p) {
     <div class="card"><h3>Duyệt cuối của bạn</h3>
       ${p.render && p.render.video ? `<video controls src="${fileUrl(p.render.video)}"></video>` : ""}
       ${p.approval ? `<p>${approved ? "✅ Đã duyệt" : "❌ Đã từ chối"} lúc ${esc(p.approval.at)} ${p.approval.note ? "— " + esc(p.approval.note) : ""}</p>` : ""}
-      <label class="row" style="color:var(--text)"><input type="checkbox" id="watched" style="width:auto"> Tôi đã xem hết video và chịu trách nhiệm về nội dung trước khi đăng</label>
+      <label class="row" style="color:var(--text)"><input type="checkbox" id="watched" style="width:auto"
+        onchange="$('#approveBtn').disabled = !this.checked || ${r.decision === "REJECT"}; $('#approveHint').hidden = this.checked">
+        Tôi đã xem hết video và chịu trách nhiệm về nội dung trước khi đăng</label>
       <label>Ghi chú</label><input id="apNote" placeholder="Tuỳ chọn">
       <div class="row" style="margin-top:12px">
         <button class="danger" onclick="approve(false)">Từ chối</button><span class="spacer"></span>
-        <button class="primary" onclick="approve(true)" ${r.decision === "REJECT" ? "disabled" : ""}>✔ Duyệt</button></div>
+        <button class="primary" id="approveBtn" onclick="approve(true)" disabled>✔ Duyệt & xuất video</button></div>
+      <p class="small muted" id="approveHint">${r.decision === "REJECT" ? "Kiểm duyệt REJECT: cần sửa lỗi nghiêm trọng rồi chạy lại bước 5." : "Tích ô xác nhận ở trên để bật nút Duyệt."}</p>
       <div style="margin-top:16px">${approved ? exportHtml(p) : `<button class="wide" disabled>📦 Xuất thư mục phim (cần duyệt trước)</button>`}</div>
     </div></div>`;
 }
@@ -617,7 +769,8 @@ async function approve(ok) {
 function optionsTab(p) {
   return `<form id="optForm" class="card" style="max-width:820px">
     <label>Tên dự án</label><input name="title" value="${esc(p.title)}">
-    ${optionFields(p.options)}
+    ${modeFields({ ...p.options, mode: p.options.mode || "remake" })}
+    ${optionFields({ ...p.options, mode: p.options.mode || "remake" })}
     <label>Giọng người dẫn chuyện</label><select name="narrator_voice">${voiceOptions(p.options.narrator_voice)}</select>
     <p class="muted small">Đổi bối cảnh / số cảnh / ghi chú → chạy lại bước 3. Đổi phong cách / khung hình / giọng dẫn → chạy lại bước 4.</p>
     <div class="row"><span class="spacer"></span><button class="primary" type="submit" ${busy() ? "disabled" : ""}>Lưu tuỳ chọn</button></div></form>`;
@@ -627,6 +780,9 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id !== "optForm") return;
   e.preventDefault();
   const body = Object.fromEntries(new FormData(e.target).entries());
+  body.rights_confirmed = e.target.rights_confirmed.checked;
+  if (body.mode !== (state.project.options.mode || "remake") &&
+      !confirm("Đổi chế độ sẽ phải chạy lại từ bước 3. Tiếp tục?")) return;
   await guard(async () => { state.project = await api(`/api/projects/${state.pid}/options`, { method: "PUT", body }); toast("Đã lưu tuỳ chọn."); renderProject(); });
 });
 

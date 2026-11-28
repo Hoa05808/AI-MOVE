@@ -14,11 +14,23 @@ def available() -> bool:
 
 
 def run(cmd: list[str], cwd: Path | None = None, timeout: int = 7200):
-    p = subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=timeout)
-    if p.returncode != 0:
-        raise RuntimeError(f"FFmpeg lỗi ({Path(cmd[0]).name}): {p.stderr[-1500:]}")
-    return p
+    """Runs a tool and registers it with the job system so the Stop button can kill it mid-way."""
+    from app import jobs
+    proc = subprocess.Popen(cmd, cwd=str(cwd) if cwd else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", errors="replace")
+    jobs.register_proc(proc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise RuntimeError(f"{Path(cmd[0]).name} chạy quá lâu, đã dừng.")
+    finally:
+        jobs.unregister_proc(proc)
+    jobs.check()  # killed by the Stop button → report as a stop, not as an error
+    if proc.returncode != 0:
+        raise RuntimeError(f"Lỗi khi chạy {Path(cmd[0]).name}: {(err or '')[-1500:]}")
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def duration(path: Path) -> float:

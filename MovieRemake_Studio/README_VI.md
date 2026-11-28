@@ -2,7 +2,13 @@
 
 Biến một video gốc thành **phim ngắn tiếng Việt hoàn toàn mới**: kịch bản mới, nhân vật và khung cảnh Việt Nam do AI vẽ mới, lồng tiếng Việt, phụ đề Việt. Phần mềm **không dùng lại bất kỳ khung hình nào của video gốc**, nên không dính chữ mờ hay watermark của bản gốc.
 
-## 5 bước
+## Hai chế độ
+
+**🎙 Lồng tiếng video gốc** (giữ hình gốc): 1 nhận dạng → 2 dịch → 3 AI **trau chuốt lời thoại** (sửa câu cứng, thêm/bớt chút cho tự nhiên, dễ hiểu, hấp dẫn, vừa thời lượng câu gốc) + **tách giọng gốc** bằng demucs (giữ nhạc nền, tiếng động) + tìm dải phụ đề chữ cũ → 4 lồng tiếng Việt từng nhân vật đúng thời điểm, làm mờ dải phụ đề cũ, gắn phụ đề Việt → 5 kiểm duyệt. Cần tích xác nhận có quyền sử dụng video. Logo/watermark của chủ sở hữu **không** bị xoá. Tách giọng mất khoảng 2 lần độ dài video trên máy này.
+
+**🎬 Dựng phim mới**: như mô tả bên dưới.
+
+## 5 bước (chế độ Dựng phim mới)
 
 | Bước | Làm gì | Công cụ |
 |---|---|---|

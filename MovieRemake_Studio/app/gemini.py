@@ -70,6 +70,13 @@ def discover_models(force=False) -> dict:
     return _model_cache
 
 
+def text_candidates() -> list[str]:
+    """Up to 4 models so one overloaded/new model never blocks the job."""
+    fixed = settings()["GEMINI_TEXT_MODEL"].strip()
+    auto = discover_models()["text"][:4]
+    return [fixed] + [m for m in auto if m != fixed] if fixed else auto
+
+
 def text_models() -> list[str]:
     fixed = settings()["GEMINI_TEXT_MODEL"].strip()
     return [fixed] if fixed else discover_models()["text"][:3]
@@ -80,34 +87,56 @@ def image_models() -> list[str]:
     return [fixed] if fixed else discover_models()["image"][:2]
 
 
-def _post(model: str, body: dict, timeout=600) -> dict:
+_cooldown: dict[str, float] = {}   # model -> time until which it is skipped (overloaded / hanging)
+COOLDOWN_S = 600
+
+
+def _post(model: str, body: dict, timeout: int) -> dict:
+    """Short, bounded attempts: an overloaded or hanging model is handed back quickly so the next one is tried."""
+    from app import jobs
     url = f"{BASE}/v1beta/models/{model}:generateContent"
     last = ""
-    for attempt in range(4):
-        r = requests.post(url, headers=_headers({"Content-Type": "application/json"}), json=body, timeout=timeout)
+    for attempt in range(3):
+        jobs.check()
+        try:
+            r = requests.post(url, headers=_headers({"Content-Type": "application/json"}), json=body, timeout=(15, timeout))
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            _cooldown[model] = time.time() + COOLDOWN_S
+            raise GeminiError(f"{model} — không phản hồi ({type(exc).__name__})")
         if r.status_code == 200:
             return r.json()
         last = f"HTTP {r.status_code}: {_err(r)}"
         if r.status_code == 429 and ("limit: 0" in last or "per day" in last.lower() or "PerDay" in last):
             raise QuotaError(f"{model} — {last}")
-        if r.status_code in (429, 500, 502, 503, 504):
-            time.sleep(min(60, 8 * (attempt + 1)))
+        if r.status_code == 503:                       # "high demand": give another model a chance
+            if attempt == 0:
+                time.sleep(4)
+                continue
+            _cooldown[model] = time.time() + COOLDOWN_S
+            break
+        if r.status_code == 429:                       # per-minute limit: a short wait usually clears it
+            time.sleep(20)
+            continue
+        if r.status_code in (500, 502, 504) and attempt == 0:
+            time.sleep(4)
             continue
         break
     raise GeminiError(f"{model} — {last}")
 
 
-def _call_with_fallback(models: list[str], body: dict) -> tuple[dict, str]:
+def _call_with_fallback(models: list[str], body: dict, timeout: int = 180) -> tuple[dict, str]:
+    now = time.time()
+    ordered = [m for m in models if _cooldown.get(m, 0) <= now] + [m for m in models if _cooldown.get(m, 0) > now]
     errors, all_quota = [], True
-    for m in models:
+    for m in ordered:
         try:
-            return _post(m, body), m
+            return _post(m, body, timeout), m
         except QuotaError as exc:
             errors.append(str(exc))
         except GeminiError as exc:
             all_quota = False
             errors.append(str(exc))
-    msg = "Gemini lỗi: " + " | ".join(errors)
+    msg = "Gemini lỗi (đã thử " + ", ".join(ordered) + "): " + " | ".join(errors)
     raise QuotaError(msg) if all_quota else GeminiError(msg)
 
 
@@ -135,15 +164,19 @@ def parse_json(text: str):
         raise GeminiError("Gemini không trả JSON hợp lệ: " + t[:300])
 
 
-def generate_json(prompt: str, system: str = "", files: list[dict] | None = None, temperature: float = 0.7):
-    parts = [{"file_data": f} for f in (files or [])] + [{"text": prompt}]
+def generate_json(prompt: str, system: str = "", files: list[dict] | None = None, temperature: float = 0.7,
+                  images: list[Path] | None = None):
+    parts = [{"file_data": f} for f in (files or [])]
+    parts += [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(p.read_bytes()).decode()}} for p in images or []]
+    parts.append({"text": prompt})
     body = {
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": temperature},
     }
     if system:
         body["system_instruction"] = {"parts": [{"text": system}]}
-    resp, _ = _call_with_fallback(text_models(), body)
+    # a whole-video analysis can legitimately take minutes; plain text requests should not
+    resp, _ = _call_with_fallback(text_candidates(), body, timeout=900 if files else 180)
     return parse_json(_text_of(resp))
 
 

@@ -6,7 +6,7 @@ import shutil
 import wave
 from pathlib import Path
 
-from app import gemini, images, moderation, stock, store, tts, video
+from app import dub, gemini, images, moderation, stock, store, tts, video
 
 STYLE_EN = {
     "Điện ảnh chân thực": "photorealistic cinematic film still, 35mm, natural lighting, detailed environment",
@@ -43,6 +43,35 @@ def _seconds(v) -> float:
     return total
 
 
+def fix_timestamps(segments: list[dict], duration: float) -> tuple[list[dict], str]:
+    """The AI sometimes writes 6:38.5 as 638.5 (minutes and seconds glued together). Detect and repair that;
+    as a last resort rescale, and always clamp to the real video length."""
+    if not segments or duration <= 0:
+        return segments, ""
+    limit = duration * 1.03 + 1.0
+    values = [v for s in segments for v in (s["start"], s["end"])]
+    note = ""
+    if max(values) > limit:
+        # mostly "mmss.s" numbers; the odd 360.5 (= 3:60.5 = 4:00.5) still converts correctly with the same formula
+        if sum((v % 100) < 60 for v in values) >= 0.75 * len(values):
+            def conv(v):
+                return int(v // 100) * 60 + (v % 100)
+            fixed = [dict(s, start=round(conv(s["start"]), 2), end=round(conv(s["end"]), 2)) for s in segments]
+            starts = [s["start"] for s in fixed]
+            in_order = all(a <= b + 0.5 for a, b in zip(starts, starts[1:]))
+            if in_order and max(max(s["start"], s["end"]) for s in fixed) <= limit:
+                segments, note = fixed, "đã sửa mốc thời gian AI ghi kiểu phút-giây"
+        if not note:
+            factor = duration / max(values)
+            segments = [dict(s, start=round(s["start"] * factor, 2), end=round(s["end"] * factor, 2)) for s in segments]
+            note = "đã co giãn mốc thời gian cho khớp độ dài video"
+    for s in segments:
+        s["start"] = max(0.0, min(s["start"], duration - 0.2))
+        s["end"] = max(s["start"] + 0.3, min(s["end"], duration))
+    segments.sort(key=lambda x: x["start"])
+    return segments, note
+
+
 def srt_time(t: float) -> str:
     ms = int(round(max(0.0, t) * 1000))
     h, ms = divmod(ms, 3_600_000); m, ms = divmod(ms, 60_000); s, ms = divmod(ms, 1000)
@@ -72,7 +101,8 @@ RECOGNIZE_PROMPT = """Hãy XEM và NGHE toàn bộ video này rồi trả về J
     "themes": ["chủ đề chính"]
   }
 }
-Quy tắc: start/end tính bằng GIÂY (số thực). Ghi đủ mọi câu thoại và lời dẫn nghe được, theo thứ tự thời gian.
+Quy tắc: video dài {duration:.1f} giây. start/end là SỐ GIÂY tính từ đầu video (từ 0 đến {duration:.1f}),
+ví dụ 1 phút 25,5 giây phải ghi là 85.5 — KHÔNG ghi 125.5 hay "1:25". Ghi đủ mọi câu thoại và lời dẫn nghe được, theo thứ tự thời gian.
 Bỏ qua nhạc nền không lời. Nếu video không có lời thoại, để segments rỗng và mô tả kỹ hình ảnh trong analysis.
 Mọi trường trong analysis viết bằng tiếng Việt."""
 
@@ -92,7 +122,9 @@ def recognize(pid: str, prog, **_):
     prog(15, "Đang tải video lên Gemini...")
     file_ref = gemini.upload_file(small, "video/mp4", progress=lambda m: prog(25, m))
     prog(35, "Gemini đang nghe lời thoại và xem diễn biến (có thể mất vài phút)...")
-    data = gemini.generate_json(RECOGNIZE_PROMPT, SYSTEM_ANALYST, files=[file_ref], temperature=0.2)
+    src_duration = video.duration(src)
+    prompt = RECOGNIZE_PROMPT.replace("{duration:.1f}", f"{src_duration:.1f}")
+    data = gemini.generate_json(prompt, SYSTEM_ANALYST, files=[file_ref], temperature=0.2)
     segments = []
     for s in data.get("segments") or []:
         text = str(s.get("text", "")).strip()
@@ -100,7 +132,7 @@ def recognize(pid: str, prog, **_):
             continue
         start, end = _seconds(s.get("start", 0)), _seconds(s.get("end", 0))
         segments.append({"start": start, "end": max(end, start + 0.5), "speaker": str(s.get("speaker", "")).strip(), "text": text, "vi": ""})
-    segments.sort(key=lambda x: x["start"])
+    segments, ts_note = fix_timestamps(segments, src_duration)
     analysis = data.get("analysis") or {}
     if not analysis.get("summary"):
         raise RuntimeError("AI không phân tích được nội dung video. Thử lại hoặc dùng video rõ tiếng hơn.")
@@ -109,10 +141,11 @@ def recognize(pid: str, prog, **_):
         pr["transcript"] = segments
         pr["analysis"] = analysis
         pr["source"]["language"] = data.get("language", "")
-        pr["source"]["duration"] = round(video.duration(src), 1)
+        pr["source"]["duration"] = round(src_duration, 1)
     store.update(pid, apply)
     small.unlink(missing_ok=True)
-    return f"Nhận dạng {len(segments)} câu thoại ({data.get('language', '?')}), {len(analysis.get('characters', []))} nhân vật, {len(analysis.get('scenes', []))} phân cảnh."
+    return (f"Nhận dạng {len(segments)} câu thoại ({data.get('language', '?')}), {len(analysis.get('characters', []))} nhân vật, "
+            f"{len(analysis.get('scenes', []))} phân cảnh." + (f" ({ts_note})" if ts_note else ""))
 
 
 # ---------------------------------------------------------------- 2. translate
@@ -580,4 +613,11 @@ def review(pid: str, prog, **_):
     return f"Kết quả: {result['decision']} — điểm {result['score']}/100. Cần bạn xem video và bấm duyệt."
 
 
-STAGE_FUNCS = {"recognize": recognize, "translate": translate, "script": write_script, "render": render, "review": review}
+def _by_mode(remake_fn, dub_fn):
+    def run(pid: str, prog, **kw):
+        return (dub_fn if store.get(pid)["options"].get("mode") == "dub" else remake_fn)(pid, prog, **kw)
+    return run
+
+
+STAGE_FUNCS = {"recognize": recognize, "translate": translate, "script": _by_mode(write_script, dub.prepare),
+               "render": _by_mode(render, dub.render), "review": review}

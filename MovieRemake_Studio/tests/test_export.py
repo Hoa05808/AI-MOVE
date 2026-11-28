@@ -17,7 +17,8 @@ from app.main import app  # noqa: E402
 
 
 def test_export_folder_and_zip():
-    p = store.create("Phim thử", {})
+    p = store.create("Đêm Đà Lạt", {})
+    store.update(p["id"], lambda pr: pr.update(source={"file": "source.mp4", "original_name": "Đêm Đà Lạt: tập 1.mp4"}))
     d = store.project_dir(p["id"])
     (d / "render" / "images").mkdir(parents=True)
     (d / "work").mkdir()
@@ -41,8 +42,12 @@ def test_export_folder_and_zip():
         assert r.status_code == 200, r.text
         e = r.json()["export"]
         folder = Path(e["folder"])
-        assert folder.parent == TMP / "xuat" and folder.name.startswith("Dem_Da_Lat_")
-        assert set(e["files"]) == {"Dem_Da_Lat.mp4", "phu_de_tieng_viet.srt", "kich_ban_moi.md", "thong_tin_phim.txt", "anh_khung_canh/canh_01.jpg"}
+        # named after the uploaded video + "lồng tiếng"; the ':' Windows forbids is dropped, Vietnamese is kept
+        assert folder.parent == TMP / "xuat" and folder.name == "Đêm Đà Lạt tập 1 - lồng tiếng"
+        assert set(e["files"]) == {"Đêm Đà Lạt tập 1 - lồng tiếng.mp4", "phu_de_tieng_viet.srt", "kich_ban_moi.md",
+                                   "thong_tin_phim.txt", "anh_khung_canh/canh_01.jpg"}
+        dl = c.get(f"/api/projects/{p['id']}/files/render/video_final.mp4?download=1")
+        assert "l%E1%BB%93ng%20ti%E1%BA%BFng.mp4" in dl.headers["content-disposition"]
         z = c.get(f"/api/projects/{p['id']}/export.zip")
         assert z.status_code == 200
         zp = TMP / "dl.zip"; zp.write_bytes(z.content)
@@ -50,3 +55,13 @@ def test_export_folder_and_zip():
         # re-export replaces the same folder instead of piling up copies
         e2 = c.post(f"/api/projects/{p['id']}/export").json()["export"]
         assert e2["folder"] == e["folder"] and len(list((TMP / "xuat").iterdir())) == 2  # folder + zip
+
+        # a second project from a video with the same name must not overwrite the first export
+        q = store.create("x", {})
+        qd = store.project_dir(q["id"]); (qd / "render").mkdir(parents=True)
+        (qd / "render" / "video_final.mp4").write_bytes((d / "render" / "video_final.mp4").read_bytes())
+        store.update(q["id"], lambda pr: pr.update(source={"file": "s.mp4", "original_name": "Đêm Đà Lạt: tập 1.mp4"},
+                                                   render={"video": "render/video_final.mp4"}, review={"decision": "PASS"},
+                                                   approval={"approved": True}))
+        e3 = c.post(f"/api/projects/{q['id']}/export").json()["export"]
+        assert Path(e3["folder"]).name == "Đêm Đà Lạt tập 1 - lồng tiếng (2)" and Path(e["folder"]).exists()

@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 import os
+import shutil
 import tempfile
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -32,7 +33,7 @@ def _get(pid: str) -> dict:
 
 def _not_busy(p: dict):
     if p.get("job") and p["job"]["status"] in ("queued", "running"):
-        raise HTTPException(409, "Dự án đang chạy tác vụ, hãy chờ xong rồi sửa.")
+        raise HTTPException(409, "Dự án đang chạy tác vụ — chờ xong hoặc bấm ⏹ Dừng trước.")
 
 
 async def _save_upload(file: UploadFile, dest: Path):
@@ -131,14 +132,19 @@ def list_projects():
 @app.post("/api/projects")
 async def create_project(title: str = Form(""), setting: str = Form(""), style: str = Form(""), aspect: str = Form("9:16"),
                          scenes: int = Form(8), direction: str = Form(""), visual_source: str = Form("pexels"),
-                         file: UploadFile = File(...)):
+                         mode: str = Form("remake"), rights_confirmed: bool = Form(False), file: UploadFile = File(...)):
+    if mode not in ("remake", "dub"):
+        raise HTTPException(400, "Chế độ không hợp lệ.")
+    if mode == "dub" and not rights_confirmed:
+        raise HTTPException(400, "Chế độ lồng tiếng video gốc cần xác nhận bạn có quyền sử dụng video này.")
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in video.VIDEO_EXTS:
         raise HTTPException(400, "Chỉ nhận file video (mp4, mkv, mov, avi, webm, m4v, flv).")
     if aspect not in ("9:16", "16:9"):
         raise HTTPException(400, "Tỉ lệ khung hình không hợp lệ.")
     opts = {"aspect": aspect, "scenes": max(3, min(int(scenes), 30)), "direction": direction.strip(),
-            "visual_source": visual_source if visual_source in ("pexels", "ai") else "pexels"}
+            "visual_source": visual_source if visual_source in ("pexels", "ai") else "pexels",
+            "mode": mode, "rights_confirmed": bool(rights_confirmed)}
     if setting.strip():
         opts["setting"] = setting.strip()
     if style.strip():
@@ -168,6 +174,34 @@ def delete_project(pid: str):
     return {"ok": True}
 
 
+@app.post("/api/projects/{pid}/cancel")
+def cancel_job(pid: str):
+    _get(pid)
+    try:
+        return jobs.cancel(pid)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/projects/{pid}/reset")
+def reset_project(pid: str):
+    """Start over: keep the source video, background music, title and options; drop every generated result."""
+    _not_busy(_get(pid))
+    folder = store.project_dir(pid)
+    for sub in ("work", "render"):
+        shutil.rmtree(folder / sub, ignore_errors=True)
+
+    def apply(pr):
+        pr["stages"] = store._blank_stages()
+        for k in ("analysis", "script", "render", "review", "approval", "dub", "export", "job"):
+            pr[k] = None
+        pr["transcript"] = []
+        pr["warnings"] = []
+        if pr.get("source"):
+            pr["source"] = {k: v for k, v in pr["source"].items() if k in ("file", "original_name", "size_mb")}
+    return store.update(pid, apply)
+
+
 @app.put("/api/projects/{pid}/options")
 def put_options(pid: str, payload: dict):
     p = _get(pid)
@@ -183,6 +217,13 @@ def put_options(pid: str, payload: dict):
             o["aspect"] = payload["aspect"]
         if payload.get("visual_source") in ("pexels", "ai"):
             o["visual_source"] = payload["visual_source"]
+        if "rights_confirmed" in payload:
+            o["rights_confirmed"] = payload["rights_confirmed"] in (True, "true", "on", "1", 1)
+        if payload.get("mode") in ("remake", "dub") and payload["mode"] != o.get("mode", "remake"):
+            if payload["mode"] == "dub" and not o.get("rights_confirmed"):
+                raise HTTPException(400, "Chế độ lồng tiếng video gốc cần xác nhận bạn có quyền sử dụng video này.")
+            o["mode"] = payload["mode"]
+            store.invalidate_after(pr, "translate")  # stage 3/4 mean different things in each mode
         if "scenes" in payload:
             o["scenes"] = max(3, min(int(payload["scenes"]), 30))
         if "bgm_volume" in payload:
@@ -215,7 +256,7 @@ def run(pid: str, payload: dict):
     extra = {"render": {"fresh_images": bool(payload.get("fresh_images"))}}
     steps = [(s, (lambda prog, s=s: pipeline.STAGE_FUNCS[s](pid, prog, **extra.get(s, {})))) for s in todo]
     try:
-        jobs.start(pid, " → ".join(store.STAGE_NAMES[s] for s in todo), steps)
+        jobs.start(pid, " → ".join(store.stage_names(p)[s] for s in todo), steps)
     except jobs.Busy as exc:
         raise HTTPException(409, str(exc))
     return _get(pid)
@@ -226,14 +267,54 @@ def put_translation(pid: str, payload: dict):
     p = _get(pid)
     _not_busy(p)
     lines = payload.get("vi")
+    dubs = payload.get("dub")
     if not isinstance(lines, list) or len(lines) != len(p["transcript"]):
         raise HTTPException(400, "Số câu dịch không khớp.")
+    if dubs is not None and (not isinstance(dubs, list) or len(dubs) != len(p["transcript"])):
+        raise HTTPException(400, "Số câu lồng tiếng không khớp.")
 
     def apply(pr):
-        for seg, vi in zip(pr["transcript"], lines):
-            seg["vi"] = str(vi).strip()
+        vi_changed = any(seg.get("vi", "") != str(vi).strip() for seg, vi in zip(pr["transcript"], lines))
+        for k, (seg, vi) in enumerate(zip(pr["transcript"], lines)):
+            new_vi = str(vi).strip()
+            new_dub = " ".join(str(dubs[k]).split()) if dubs is not None else seg.get("dub")
+            if new_vi != seg.get("vi", "") and new_dub == seg.get("dub"):
+                new_dub = None  # translation changed but its dubbed line was not touched → re-polish it in stage 3
+            seg["vi"] = new_vi
+            if new_dub:
+                seg["dub"] = new_dub
+            else:
+                seg.pop("dub", None)
         pipeline.write_srt(pr["transcript"], store.project_dir(pid) / "work" / "ban_dich_goc_vi.srt", key="vi")
-        store.invalidate_after(pr, "translate")
+        if vi_changed:
+            store.invalidate_after(pr, "translate")
+        elif dubs is not None:
+            store.invalidate_after(pr, "script")  # only the dubbed lines changed: re-voice, keep separation
+    return store.update(pid, apply)
+
+
+@app.put("/api/projects/{pid}/dub-settings")
+def put_dub_settings(pid: str, payload: dict):
+    p = _get(pid)
+    _not_busy(p)
+    if not p.get("dub"):
+        raise HTTPException(400, "Hãy chạy bước 3 trước.")
+
+    def apply(pr):
+        d = pr["dub"]
+        for label, v in (payload.get("voices") or {}).items():
+            if label in d["voices"] and v.get("voice") in tts.VOICES:
+                d["voices"][label].update(voice=v["voice"], rate=max(-50, min(50, int(v.get("rate", 0)))),
+                                          pitch=max(-50, min(50, int(v.get("pitch", 0)))))
+        b = payload.get("band")
+        if isinstance(b, dict):
+            top, bottom = float(b.get("top", d["band"]["top"])), float(b.get("bottom", d["band"]["bottom"]))
+            if not 0 <= top < bottom <= 1:
+                raise HTTPException(400, "Vùng phụ đề không hợp lệ.")
+            d["band"] = {"present": bool(b.get("present")), "top": round(top, 3), "bottom": round(bottom, 3)}
+        if "bg_volume" in payload:
+            d["bg_volume"] = max(0.0, min(1.5, float(payload["bg_volume"])))
+        store.invalidate_after(pr, "script")
     return store.update(pid, apply)
 
 
@@ -385,8 +466,7 @@ def get_file(pid: str, rel: str, download: int = 0):
         raise HTTPException(403, "Video chưa được duyệt ở bước 5. Bạn vẫn xem trước được trong ứng dụng.")
     name = f.name
     if download and f.suffix == ".mp4":
-        safe = "".join(ch for ch in p["title"] if ch.isalnum() or ch in " -_").strip() or "video"
-        name = f"{safe}.mp4"
+        name = exporter.export_name(p) + ".mp4"
     return FileResponse(f, filename=name if download else None,
                         content_disposition_type="attachment" if download else "inline",
                         headers={"Cache-Control": "no-cache"})

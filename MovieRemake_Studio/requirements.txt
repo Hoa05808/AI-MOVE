@@ -4,3 +4,6 @@ python-multipart>=0.0.9
 python-dotenv>=1.0
 requests>=2.32
 edge-tts>=7.0
+# dubbing mode: separates original voices from music/effects (pulls in CPU torch, ~800 MB)
+demucs>=4.1
+numpy>=2.0
